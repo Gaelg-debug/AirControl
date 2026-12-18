@@ -41,3 +41,7 @@ htmlcov/
 # Sistema operativo
 .DS_Store
 Thumbs.db
+
+# Respaldos temporales de archivos
+*.bak
+*.bak-*

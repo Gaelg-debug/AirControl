@@ -7,7 +7,7 @@
 
     <title>AirControl</title>
 
-    <link rel="stylesheet" href="/static/style.css">
+    <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 
 <body>
@@ -49,6 +49,16 @@
         WebSocket desconectado
         </p>
 
+        <div class="session-controls">
+            <button id="startSession" disabled>
+                Iniciar sesión de control
+            </button>
+            <button id="stopSession" disabled>
+                Detener sesión de control
+            </button>
+            <p id="sessionStatus">Conecta con Windows para iniciar una sesión.</p>
+        </div>
+
         </section>
 
         <section class="camera-section">
@@ -82,19 +92,59 @@
             <h2>Modo de control</h2>
 
             <select id="controlMode">
-                <option value="desktop">Control de escritorio</option>
-                <option value="game">Videojuegos 2D</option>
+             <option value="desktop">Control de escritorio</option>
+             <option value="game">Celeste (Videojuego 2D)</option>
             </select>
 
             <div class="gesture-info">
                 <h3>Gestos disponibles</h3>
 
                 <ul>
-                    <li>☝️ Índice: movimiento del cursor.</li>
-                    <li>👌 Pinza: clic del mouse.</li>
-                    <li>✋ Mano abierta: desplazamiento.</li>
-                    <li>✊ Puño: pausa del control.</li>
+                    <li>☝️ Mano derecha — índice extendido: mover el cursor.</li>
+                    <li>👌 Mano izquierda — pinza: mantener clic izquierdo y arrastrar.</li>
+                    <li>✊ Mano izquierda — puño: clic derecho.</li>
+                    <li>✋ Mano izquierda — palma abierta: desplazamiento vertical.</li>
+                    <li>La mano izquierda debe dejar la pinza para soltar el clic.</li>
                 </ul>
+                <p class="gesture-safety-note">
+                    Si se pierde la detección de la mano izquierda, AirControl libera
+                    automáticamente el clic después de un breve intervalo.
+                </p>
+            </div>
+
+            <div class="settings-panel" aria-labelledby="settingsTitle">
+                <h3 id="settingsTitle">Calibración del control</h3>
+                <p class="settings-description">Los cambios se aplican inmediatamente y se guardan en este navegador.</p>
+
+                <div class="setting-control">
+                    <div class="setting-heading">
+                        <label for="cursorSensitivity">Sensibilidad del cursor</label>
+                        <output id="cursorSensitivityValue" for="cursorSensitivity">1.0×</output>
+                    </div>
+                    <input type="range" id="cursorSensitivity" min="0.6" max="1.8" step="0.1" value="1.0">
+                    <p>Mayor sensibilidad: el cursor recorre más distancia con el mismo movimiento de la mano.</p>
+                </div>
+
+                <div class="setting-control">
+                    <div class="setting-heading">
+                        <label for="cursorResponse">Respuesta del cursor</label>
+                        <output id="cursorResponseValue" for="cursorResponse">0.45</output>
+                    </div>
+                    <input type="range" id="cursorResponse" min="0.15" max="0.75" step="0.05" value="0.45">
+                    <p>Un valor menor produce un movimiento más suave; uno mayor responde más rápido.</p>
+                </div>
+
+                <div class="setting-control">
+                    <div class="setting-heading">
+                        <label for="scrollSensitivity">Velocidad del desplazamiento</label>
+                        <output id="scrollSensitivityValue" for="scrollSensitivity">1.0×</output>
+                    </div>
+                    <input type="range" id="scrollSensitivity" min="0.5" max="2.0" step="0.1" value="1.0">
+                    <p>Ajusta cuánto se desplaza la página al mover la palma izquierda.</p>
+                </div>
+
+                <button type="button" id="resetControlSettings" class="secondary-button">Restablecer ajustes</button>
+                <p id="settingsStatus" class="settings-status" aria-live="polite">Valores predeterminados.</p>
             </div>
 
         </section>
@@ -105,7 +155,7 @@
 
     </main>
 
-    <script type="module" src="/static/app.js?v=9"></script>
+    <script type="module" src="/static/app.js?v=11"></script>
 
 </body>
 </html>

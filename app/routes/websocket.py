@@ -2,7 +2,10 @@ import asyncio
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
-from app.controllers.desktop_controller import DesktopController
+from app.services.controller_manager import (
+    desktop_controller,
+    game_controller,
+)
 
 from app.schemas import (
     WebSocketAuthMessage,
@@ -15,7 +18,7 @@ from app.services.session_manager import session_manager
 
 
 router = APIRouter()
-desktop_controller = DesktopController()
+
 
 
 
@@ -138,20 +141,37 @@ async def websocket_control(websocket: WebSocket):
                     "message": "El modo del gesto no coincide con la sesion."
                 })
                 continue
-            # Ejecutar acciones únicamente en modo escritorio
+            # ----------------------------------
+            # 5. EJECUTAR CONTROLADOR SEGÚN MODO
+            # ----------------------------------
+
             if gesture_message.mode.value == "desktop":
+
                 await asyncio.to_thread(
                 desktop_controller.handle_gesture,
+                gesture_message.hand.value,
                 gesture_message.gesture.value,
                 gesture_message.x,
-                gesture_message.y
+                gesture_message.y,
                 )
+
+            elif gesture_message.mode.value == "game":
+
+                await asyncio.to_thread(
+                game_controller.handle_gesture,
+                gesture_message.hand.value,
+                gesture_message.gesture.value,
+                gesture_message.x,
+                gesture_message.y,
+                gesture_message.confidence,
+            )
             # ----------------------------------
             # 6. CONFIRMAR RECEPCIÓN DEL GESTO
             # ----------------------------------
             await websocket.send_json({
                 "type": "gesture_received",
                 "mode": gesture_message.mode.value,
+                "hand": gesture_message.hand.value,
                 "gesture": gesture_message.gesture.value,
                 "x": gesture_message.x,
                 "y": gesture_message.y,

@@ -11,8 +11,8 @@ class DesktopController:
         pyautogui.PAUSE = 0.005
 
         self.enabled = True
-        self.previous_gesture = None
-        self.previous_scroll_y = None
+        self._left_previous_gesture = None
+        self._previous_scroll_y = None
 
         # Resolución de la pantalla principal de Windows.
         self.screen_width, self.screen_height = pyautogui.size()
@@ -26,7 +26,7 @@ class DesktopController:
 
         # Estado del botón izquierdo y vigilancia de pérdida de seguimiento.
         self._mouse_is_down = False
-        self._last_gesture_at = time.monotonic()
+        self._last_left_hand_at = time.monotonic()
         self._mouse_hold_timeout = 0.35
 
         # Posición actual y objetivo del cursor.
@@ -103,19 +103,21 @@ class DesktopController:
                 # liberar el botón para evitar que quede presionado.
                 if (
                     self._mouse_is_down
-                    and now - self._last_gesture_at > self._mouse_hold_timeout
+                    and now - self._last_left_hand_at > self._mouse_hold_timeout
                 ):
                     try:
                         with self._action_lock:
                             pyautogui.mouseUp(button="left")
 
                         self._mouse_is_down = False
-                        self.previous_gesture = None
+                        self._left_previous_gesture = None
+                        self._previous_scroll_y = None
                         print("Clic liberado automáticamente por pérdida de seguimiento.")
                     except pyautogui.FailSafeException:
                         self._mouse_is_down = False
                         self.enabled = False
-                        self.previous_gesture = None
+                        self._left_previous_gesture = None
+                        self._previous_scroll_y = None
                         print("Parada de seguridad activada al liberar el clic.")
 
                 # Interpolar hacia el objetivo más reciente.
@@ -147,8 +149,8 @@ class DesktopController:
 
                     except pyautogui.FailSafeException:
                         self.enabled = False
-                        self.previous_gesture = None
-                        self.previous_scroll_y = None
+                        self._left_previous_gesture = None
+                        self._previous_scroll_y = None
                         print("Parada de seguridad activada.")
 
             processing_time = time.monotonic() - frame_start
@@ -177,7 +179,7 @@ class DesktopController:
             except pyautogui.FailSafeException:
                 self._mouse_is_down = False
                 self.enabled = False
-                self.previous_gesture = None
+                self._left_previous_gesture = None
                 print("Parada de seguridad activada.")
 
     # --------------------------------------------------
@@ -186,8 +188,8 @@ class DesktopController:
     def scroll(self, y):
         y = max(0.0, min(1.0, float(y)))
 
-        if self.previous_scroll_y is not None:
-            difference = self.previous_scroll_y - y
+        if self._previous_scroll_y is not None:
+            difference = self._previous_scroll_y - y
 
             if abs(difference) > 0.015:
                 amount = int(difference * self.scroll_sensitivity)
@@ -201,42 +203,70 @@ class DesktopController:
                         self.stop()
                         print("Parada de seguridad activada.")
 
-        self.previous_scroll_y = y
+        self._previous_scroll_y = y
 
     # --------------------------------------------------
-    # INTERPRETAR LOS GESTOS RECIBIDOS
+    # CLIC DERECHO POR TRANSICIÓN DE GESTO
     # --------------------------------------------------
-    def handle_gesture(self, gesture, x, y):
+    def _right_click(self):
+        try:
+            with self._action_lock:
+                pyautogui.click(button="right")
+            print("Clic derecho ejecutado.")
+        except pyautogui.FailSafeException:
+            self.stop()
+            print("Parada de seguridad activada durante el clic derecho.")
+
+    # --------------------------------------------------
+    # INTERPRETAR LOS GESTOS RECIBIDOS POR MANO
+    # --------------------------------------------------
+    def handle_gesture(self, hand, gesture, x, y):
+        """Procesa un gesto de una mano sin mezclar sus estados.
+
+        Mano derecha: índice extendido mueve el cursor.
+        Mano izquierda: pinza mantiene clic izquierdo, puño hace clic
+        derecho y mano abierta desplaza la página.
+        """
+        hand = str(hand).lower()
+        gesture = str(gesture).lower()
+
         with self._state_lock:
             if not self.enabled:
                 return
-            self._last_gesture_at = time.monotonic()
 
-        if gesture == "pinch":
-            # El primer fotograma de pinza presiona el botón sin mover
-            # el cursor; los siguientes permiten arrastrar.
-            if self.previous_gesture != "pinch":
-                self._set_left_button(True)
-            else:
-                self.move_cursor(x, y)
-
-            self.previous_scroll_y = None
-
-        else:
-            # Cualquier gesto estable distinto de pinza libera el botón.
-            self._set_left_button(False)
-
+        if hand == "right":
             if gesture == "index":
                 self.move_cursor(x, y)
-                self.previous_scroll_y = None
-            elif gesture == "open_hand":
-                self.scroll(y)
-            elif gesture == "fist":
-                self.previous_scroll_y = None
-            else:
-                self.previous_scroll_y = None
+            return
 
-        self.previous_gesture = gesture
+        if hand != "left":
+            return
+
+        with self._state_lock:
+            self._last_left_hand_at = time.monotonic()
+            previous_gesture = self._left_previous_gesture
+            self._left_previous_gesture = gesture
+
+        if gesture == "pinch":
+            # La mano izquierda mantiene presionado el botón. La derecha
+            # puede seguir moviendo el cursor mientras se arrastra.
+            self._set_left_button(True)
+            self._previous_scroll_y = None
+
+        elif gesture == "fist":
+            self._set_left_button(False)
+            self._previous_scroll_y = None
+            if previous_gesture != "fist":
+                self._right_click()
+
+        elif gesture == "open_hand":
+            self._set_left_button(False)
+            self.scroll(y)
+
+        else:
+            # index y neutral son estados sin acción para la mano izquierda.
+            self._set_left_button(False)
+            self._previous_scroll_y = None
 
     # --------------------------------------------------
     # DETENER EL CONTROL
@@ -244,8 +274,8 @@ class DesktopController:
     def stop(self):
         with self._state_lock:
             self.enabled = False
-            self.previous_gesture = None
-            self.previous_scroll_y = None
+            self._left_previous_gesture = None
+            self._previous_scroll_y = None
 
         # Intentar liberar el botón incluso si se desactiva el control.
         self._set_left_button(False)
@@ -266,8 +296,8 @@ class DesktopController:
             self._target_x = self._current_x
             self._target_y = self._current_y
             self._segment_started_at = time.monotonic()
-            self._last_gesture_at = time.monotonic()
-            self.previous_gesture = None
-            self.previous_scroll_y = None
+            self._last_left_hand_at = time.monotonic()
+            self._left_previous_gesture = None
+            self._previous_scroll_y = None
 
         print("Control de escritorio reanudado.")

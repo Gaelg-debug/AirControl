@@ -10,6 +10,18 @@ const tokenInput = document.getElementById("apiToken");
 const connectButton = document.getElementById("connectWebSocket");
 const disconnectButton = document.getElementById("disconnectWebSocket");
 const connectionStatus = document.getElementById("connectionStatus");
+const startSessionButton = document.getElementById("startSession");
+const stopSessionButton = document.getElementById("stopSession");
+const sessionStatus = document.getElementById("sessionStatus");
+const controlModeSelect = document.getElementById("controlMode");
+const cursorSensitivityInput = document.getElementById("cursorSensitivity");
+const cursorResponseInput = document.getElementById("cursorResponse");
+const scrollSensitivityInput = document.getElementById("scrollSensitivity");
+const cursorSensitivityValue = document.getElementById("cursorSensitivityValue");
+const cursorResponseValue = document.getElementById("cursorResponseValue");
+const scrollSensitivityValue = document.getElementById("scrollSensitivityValue");
+const resetControlSettingsButton = document.getElementById("resetControlSettings");
+const settingsStatus = document.getElementById("settingsStatus");
 
 const startButton = document.getElementById("startCamera");
 const stopButton = document.getElementById("stopCamera");
@@ -20,8 +32,12 @@ const cameraPlaceholder = document.getElementById("cameraPlaceholder");
 // Verificar que el HTML contiene los elementos esenciales.
 if (
     !camera || !canvas || !ctx || !tokenInput || !connectButton ||
-    !disconnectButton || !connectionStatus || !startButton ||
-    !stopButton || !statusText || !statusIndicator || !cameraPlaceholder
+    !disconnectButton || !connectionStatus || !startSessionButton ||
+    !stopSessionButton || !sessionStatus || !controlModeSelect ||
+    !cursorSensitivityInput || !cursorResponseInput || !scrollSensitivityInput ||
+    !cursorSensitivityValue || !cursorResponseValue || !scrollSensitivityValue ||
+    !resetControlSettingsButton || !settingsStatus || !startButton || !stopButton || !statusText || !statusIndicator ||
+    !cameraPlaceholder
 ) {
     throw new Error(
         "AirControl: falta uno o más elementos HTML requeridos. Revisa los IDs de index.html."
@@ -34,6 +50,7 @@ if (
 
 let websocket = null;
 let isAuthenticated = false;
+let controlSessionActive = false;
 let pingInterval = null;
 
 let cameraStream = null;
@@ -51,13 +68,190 @@ let lastFrameTimestamp = 0;
 let animationId = null;
 let lastVideoTime = -1;
 
-let lastGestureSentAt = 0;
-const GESTURE_SEND_INTERVAL = 33; // milisegundos
+const GESTURE_SEND_INTERVAL = 33; // milisegundos, por mano
 
-// Suavizado del movimiento del cursor.
-let smoothedX = null;
-let smoothedY = null;
-const SMOOTHING_FACTOR = 0.45;
+// ==========================================
+// CALIBRACIÓN DEL JOYSTICK PARA CELESTE
+// ==========================================
+
+const gameJoystickCalibration = {
+    centerX: null,
+    centerY: null,
+    samples: [],
+    requiredSamples: 15,
+    calibrated: false,
+
+    // Menor valor = mayor sensibilidad.
+    rangeX: 0.18,
+    rangeY: 0.18
+};
+
+function resetGameJoystickCalibration() {
+    gameJoystickCalibration.centerX = null;
+    gameJoystickCalibration.centerY = null;
+    gameJoystickCalibration.samples = [];
+    gameJoystickCalibration.calibrated = false;
+}
+
+// Obtener un punto estable a partir de la palma.
+// Se evita usar la punta del índice.
+function getPalmCenter(landmarks) {
+    const points = [0, 5, 9, 13, 17];
+
+    const center = points.reduce(
+        (result, index) => {
+            result.x += landmarks[index].x;
+            result.y += landmarks[index].y;
+            return result;
+        },
+        { x: 0, y: 0 }
+    );
+
+    return {
+        x: center.x / points.length,
+        y: center.y / points.length
+    };
+}
+
+// Registrar muestras de la postura neutral.
+function calibrateGameJoystick(point) {
+    if (gameJoystickCalibration.calibrated) {
+        return true;
+    }
+
+    gameJoystickCalibration.samples.push(point);
+
+    if (
+        gameJoystickCalibration.samples.length <
+        gameJoystickCalibration.requiredSamples
+    ) {
+        return false;
+    }
+
+    const samples = gameJoystickCalibration.samples;
+
+    gameJoystickCalibration.centerX =
+        samples.reduce((sum, p) => sum + p.x, 0) / samples.length;
+
+    gameJoystickCalibration.centerY =
+        samples.reduce((sum, p) => sum + p.y, 0) / samples.length;
+
+    gameJoystickCalibration.calibrated = true;
+
+    console.info(
+        "Joystick Celeste calibrado:",
+        gameJoystickCalibration.centerX,
+        gameJoystickCalibration.centerY
+    );
+
+    return true;
+}
+
+const DEFAULT_CONTROL_SETTINGS = Object.freeze({
+    cursorSensitivity: 1.0,
+    cursorResponse: 0.45,
+    scrollSensitivity: 1.0
+});
+const CONTROL_SETTINGS_STORAGE_KEY = "aircontrol-control-settings-v1";
+
+// Cada mano mantiene su propio estado para que sus gestos no se mezclen.
+function createHandState() {
+    return {
+        stableGesture: "Gesto no identificado",
+        pendingGesture: null,
+        pendingGestureFrames: 0,
+        lastGestureSentAt: 0,
+        smoothedX: null,
+        smoothedY: null,
+        visible: false,
+        missingFrames: 0
+    };
+}
+
+const handStates = {
+    left: createHandState(),
+    right: createHandState()
+};
+
+function clamp(value, minimum, maximum) {
+    return Math.max(minimum, Math.min(maximum, value));
+}
+
+function loadControlSettings() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(CONTROL_SETTINGS_STORAGE_KEY) || "{}");
+        return {
+            cursorSensitivity: clamp(
+                Number(saved.cursorSensitivity) || DEFAULT_CONTROL_SETTINGS.cursorSensitivity,
+                0.6, 1.8
+            ),
+            cursorResponse: clamp(
+                Number(saved.cursorResponse) || DEFAULT_CONTROL_SETTINGS.cursorResponse,
+                0.15, 0.75
+            ),
+            scrollSensitivity: clamp(
+                Number(saved.scrollSensitivity) || DEFAULT_CONTROL_SETTINGS.scrollSensitivity,
+                0.5, 2.0
+            )
+        };
+    } catch (error) {
+        console.warn("No se pudieron cargar los ajustes guardados; se usarán los valores predeterminados.", error);
+        return { ...DEFAULT_CONTROL_SETTINGS };
+    }
+}
+
+let controlSettings = loadControlSettings();
+
+function saveControlSettings() {
+    try {
+        localStorage.setItem(CONTROL_SETTINGS_STORAGE_KEY, JSON.stringify(controlSettings));
+        settingsStatus.textContent = "Ajustes guardados en este navegador.";
+    } catch (error) {
+        settingsStatus.textContent = "Ajustes aplicados, pero el navegador no permitió guardarlos.";
+        console.warn("No se pudieron guardar los ajustes de AirControl:", error);
+    }
+}
+
+function refreshControlSettingsInterface() {
+    cursorSensitivityInput.value = controlSettings.cursorSensitivity.toFixed(1);
+    cursorResponseInput.value = controlSettings.cursorResponse.toFixed(2);
+    scrollSensitivityInput.value = controlSettings.scrollSensitivity.toFixed(1);
+
+    cursorSensitivityValue.textContent = `${controlSettings.cursorSensitivity.toFixed(1)}×`;
+    cursorResponseValue.textContent = controlSettings.cursorResponse.toFixed(2);
+    scrollSensitivityValue.textContent = `${controlSettings.scrollSensitivity.toFixed(1)}×`;
+}
+
+function bindControlSettings() {
+    refreshControlSettingsInterface();
+
+    cursorSensitivityInput.addEventListener("input", () => {
+        controlSettings.cursorSensitivity = clamp(Number(cursorSensitivityInput.value), 0.6, 1.8);
+        refreshControlSettingsInterface();
+        saveControlSettings();
+    });
+
+    cursorResponseInput.addEventListener("input", () => {
+        controlSettings.cursorResponse = clamp(Number(cursorResponseInput.value), 0.15, 0.75);
+        refreshControlSettingsInterface();
+        saveControlSettings();
+    });
+
+    scrollSensitivityInput.addEventListener("input", () => {
+        controlSettings.scrollSensitivity = clamp(Number(scrollSensitivityInput.value), 0.5, 2.0);
+        refreshControlSettingsInterface();
+        saveControlSettings();
+    });
+
+    resetControlSettingsButton.addEventListener("click", () => {
+        controlSettings = { ...DEFAULT_CONTROL_SETTINGS };
+        refreshControlSettingsInterface();
+        saveControlSettings();
+        settingsStatus.textContent = "Ajustes restablecidos a los valores predeterminados.";
+    });
+}
+
+bindControlSettings();
 
 // Zona de la cámara que se utiliza para cubrir toda la pantalla.
 const ACTIVE_ZONE = {
@@ -72,13 +266,6 @@ let metricsWindowStart = performance.now();
 let metricsFrameCount = 0;
 let metricsInferenceTotal = 0;
 
-// ==========================================
-// ESTABILIZACIÓN DE GESTOS
-// ==========================================
-
-let stableGesture = "Gesto no identificado";
-let pendingGesture = null;
-let pendingGestureFrames = 0;
 
 // ==========================================
 // INDICADORES DE RENDIMIENTO Y LATENCIA
@@ -242,7 +429,7 @@ function initializeHandWorker() {
         return Promise.reject(new Error("Este navegador no admite Web Workers."));
     }
 
-    handWorker = new Worker("/static/hand_worker.js?v=2");
+    handWorker = new Worker("/static/hand_worker.js?v=3");
     handWorker.onmessage = handleHandWorkerMessage;
 
     handWorker.onerror = (event) => {
@@ -281,6 +468,130 @@ function initializeHandWorker() {
     }
 
     return workerInitPromise;
+}
+
+// ==========================================
+// GESTIÓN DE LA SESIÓN DE CONTROL REST
+// ==========================================
+
+function updateSessionInterface(active, message) {
+    controlSessionActive = Boolean(active);
+    sessionStatus.textContent = message;
+    startSessionButton.disabled = !isAuthenticated || controlSessionActive;
+    stopSessionButton.disabled = !isAuthenticated || !controlSessionActive;
+    controlModeSelect.disabled = controlSessionActive;
+}
+
+async function refreshSessionStatus() {
+    const token = tokenInput.value.trim();
+    if (!token || !isAuthenticated) {
+        updateSessionInterface(false, "Conecta con Windows para consultar la sesión.");
+        return;
+    }
+
+    try {
+        const response = await fetch("/api/v1/session/status", {
+            method: "GET",
+            headers: { Authorization: `Bearer ${token}` }
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+
+        const data = await response.json();
+        updateSessionInterface(
+            data.active,
+            data.active
+                ? "Sesión de control activa. Ya puedes utilizar los gestos."
+                : "No hay una sesión activa. Inicia el control cuando estés listo."
+        );
+    } catch (error) {
+        console.error("No se pudo consultar la sesión:", error);
+        updateSessionInterface(false, "No se pudo consultar el estado de la sesión.");
+    }
+}
+
+async function startControlSession() {
+    if (!isAuthenticated) {
+        sessionStatus.textContent = "Primero conecta con Windows.";
+        return;
+    }
+
+    startSessionButton.disabled = true;
+    sessionStatus.textContent = "Iniciando sesión de control...";
+
+    try {
+        const response = await fetch("/api/v1/session/start", {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${tokenInput.value.trim()}`,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ mode: controlModeSelect.value })
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || `HTTP ${response.status}`);
+        }
+
+        if (controlModeSelect.value === "game") {
+    resetGameJoystickCalibration();
+
+    updateSessionInterface(
+        true,
+        "Sesión GAME activa. Mantén la palma derecha estable para calibrar."
+    );
+} else {
+    updateSessionInterface(
+        true,
+        "Sesión de escritorio activa. Ya puedes controlar el cursor."
+    );
+}
+    } catch (error) {
+        console.error("No se pudo iniciar la sesión:", error);
+        sessionStatus.textContent = `No se pudo iniciar la sesión: ${error.message}`;
+        await refreshSessionStatus();
+    }
+}
+
+async function stopControlSession(silent = false) {
+    if (!isAuthenticated || !controlSessionActive) {
+        updateSessionInterface(false, "No hay una sesión activa.");
+        return;
+    }
+
+    // Solicitar la liberación del botón izquierdo antes de detener la sesión.
+    if (handStates.left.visible && websocket && websocket.readyState === WebSocket.OPEN) {
+        handStates.left.lastGestureSentAt = 0;
+        sendGesture("left", "Gesto no identificado", null, 1);
+    }
+
+    stopSessionButton.disabled = true;
+    if (!silent) {
+        sessionStatus.textContent = "Deteniendo sesión de control...";
+    }
+
+    try {
+        const response = await fetch("/api/v1/session/stop", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenInput.value.trim()}` }
+        });
+
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.detail || `HTTP ${response.status}`);
+        }
+
+        updateSessionInterface(false, "Sesión detenida. Los gestos ya no controlan Windows.");
+    } catch (error) {
+        console.error("No se pudo detener la sesión:", error);
+        await refreshSessionStatus();
+        if (!silent) {
+            sessionStatus.textContent = `No se pudo detener la sesión: ${error.message}`;
+        }
+    }
 }
 
 // ==========================================
@@ -386,6 +697,8 @@ function connectWebSocket() {
                 disconnectButton.disabled = false;
                 tokenInput.disabled = true;
                 startLatencyMonitoring();
+                startSessionButton.disabled = false;
+                refreshSessionStatus();
 
             } else if (response.type === "pong") {
                 const rtt = performance.now() - response.timestamp;
@@ -397,11 +710,14 @@ function connectWebSocket() {
 
             } else if (response.type === "gesture_received") {
                 connectionStatus.textContent =
-                    "Windows recibió el gesto: " + response.gesture;
+                    `Windows recibió ${response.gesture} (${response.hand || "right"}).`;
 
             } else if (response.type === "error") {
                 connectionStatus.textContent =
                     "Error: " + (response.message || "Error de comunicación.");
+                if (response.code === "session_not_active") {
+                    updateSessionInterface(false, "La sesión ya no está activa.");
+                }
                 console.error("Error reportado por AirControl:", response);
 
             } else {
@@ -434,6 +750,9 @@ function connectWebSocket() {
         connectButton.disabled = false;
         disconnectButton.disabled = true;
         tokenInput.disabled = false;
+        startSessionButton.disabled = true;
+        stopSessionButton.disabled = true;
+        sessionStatus.textContent = "WebSocket desconectado. Vuelve a conectar para consultar la sesión.";
 
         if (event.reason) {
             connectionStatus.textContent =
@@ -451,13 +770,19 @@ function connectWebSocket() {
     };
 }
 
-function disconnectWebSocket() {
+async function disconnectWebSocket() {
+    if (controlSessionActive && isAuthenticated) {
+        await stopControlSession(true);
+    }
+
     if (websocket) {
         websocket.close(1000, "Desconexión solicitada por el usuario.");
     }
 
     stopLatencyMonitoring();
     isAuthenticated = false;
+    updateSessionInterface(false, "Desconectado de Windows.");
+    startSessionButton.disabled = true;
     tokenInput.value = "";
 }
 
@@ -465,85 +790,204 @@ function disconnectWebSocket() {
 // ENVÍO DE GESTOS AL SERVIDOR
 // ==========================================
 
-function sendGesture(gesture, landmarks) {
+function sendGesture(hand, gesture, landmarks, confidence = 0.9) {
     if (
         !websocket ||
         websocket.readyState !== WebSocket.OPEN ||
-        !isAuthenticated
+        !isAuthenticated ||
+        !controlSessionActive
     ) {
         return;
     }
 
-    const now = performance.now();
+    const normalizedHand = String(hand).toLowerCase();
+    const state = handStates[normalizedHand];
 
-    // Limitar la frecuencia de envío de gestos.
-    if (now - lastGestureSentAt < GESTURE_SEND_INTERVAL) {
-        return;
-    }
+    if (!state) return;
 
     const gestureMap = {
         "Índice extendido": "index",
         "Pinza": "pinch",
         "Mano abierta": "open_hand",
-        "Puño": "fist"
+        "Puño": "fist",
+        "Gesto no identificado": "neutral"
     };
 
     const backendGesture = gestureMap[gesture];
 
-    // No enviar gestos que no estén reconocidos.
-    if (!backendGesture) {
+    if (!backendGesture) return;
+
+    const isGameMode = controlModeSelect.value === "game";
+
+    // La mano derecha se reserva para el joystick.
+    if (
+        normalizedHand === "right" &&
+        backendGesture !== "index"
+    ) {
+        state.smoothedX = null;
+        state.smoothedY = null;
         return;
     }
 
-    const indexTip = landmarks[8];
-    let outgoingX = indexTip.x;
-    let outgoingY = indexTip.y;
+    const now = performance.now();
 
-    if (
-    backendGesture === "index" ||
-    backendGesture === "pinch"
-    ) {
-        // Adaptar las coordenadas a la zona activa de la cámara.
-        const targetX = mapToActiveZone(
-            indexTip.x,
-            ACTIVE_ZONE.xMin,
-            ACTIVE_ZONE.xMax
-        );
+    if (now - state.lastGestureSentAt < GESTURE_SEND_INTERVAL) {
+        return;
+    }
 
-        const targetY = mapToActiveZone(
-            indexTip.y,
-            ACTIVE_ZONE.yMin,
-            ACTIVE_ZONE.yMax
-        );
+    let outgoingX = 0.5;
+    let outgoingY = 0.5;
 
-        // Suavizar el movimiento del cursor.
-        if (smoothedX === null || smoothedY === null) {
-            smoothedX = targetX;
-            smoothedY = targetY;
-        } else {
-            smoothedX += SMOOTHING_FACTOR * (targetX - smoothedX);
-            smoothedY += SMOOTHING_FACTOR * (targetY - smoothedY);
+    if (landmarks && landmarks.length > 9) {
+
+        // Celeste utiliza el centro de la palma.
+        // Escritorio conserva la punta del índice.
+        const referencePoint = normalizedHand === "right"
+            ? (isGameMode
+                ? getPalmCenter(landmarks)
+                : landmarks[8])
+            : landmarks[9];
+
+        outgoingX = referencePoint.x;
+        outgoingY = referencePoint.y;
+
+        if (
+            normalizedHand === "right" &&
+            backendGesture === "index"
+        ) {
+
+            if (isGameMode) {
+
+                // Calibrar la posición neutral durante 15 muestras.
+                if (!gameJoystickCalibration.calibrated) {
+
+                    const completed = calibrateGameJoystick(
+                        referencePoint
+                    );
+
+                    state.lastGestureSentAt = now;
+
+                    if (!completed) {
+                        sessionStatus.textContent =
+                            `Calibrando joystick: ${
+                                gameJoystickCalibration.samples.length
+                            }/${gameJoystickCalibration.requiredSamples}. Mantén la mano quieta.`;
+                        return;
+                    }
+
+                    sessionStatus.textContent =
+                        "Joystick calibrado. Ya puedes controlar a Madeline.";
+
+                    // Evitar un movimiento involuntario al terminar.
+                    return;
+                }
+
+                // Transformar el desplazamiento respecto al centro
+                // calibrado a coordenadas entre 0 y 1.
+                const deltaX =
+                    referencePoint.x -
+                    gameJoystickCalibration.centerX;
+
+                const deltaY =
+                    referencePoint.y -
+                    gameJoystickCalibration.centerY;
+
+                outgoingX = clamp(
+                    0.5 + deltaX /
+                    (2 * gameJoystickCalibration.rangeX),
+                    0,
+                    1
+                );
+
+                outgoingY = clamp(
+                    0.5 + deltaY /
+                    (2 * gameJoystickCalibration.rangeY),
+                    0,
+                    1
+                );
+
+            } else {
+
+                // Mantener el comportamiento anterior del escritorio.
+                const mappedY = mapToActiveZone(
+                    referencePoint.y,
+                    ACTIVE_ZONE.yMin,
+                    ACTIVE_ZONE.yMax
+                );
+
+                const targetX = clamp(
+                    0.5 +
+                    (mapToActiveZone(
+                        referencePoint.x,
+                        ACTIVE_ZONE.xMin,
+                        ACTIVE_ZONE.xMax
+                    ) - 0.5) *
+                    controlSettings.cursorSensitivity,
+                    0,
+                    1
+                );
+
+                const targetY = clamp(
+                    0.5 +
+                    (mappedY - 0.5) *
+                    controlSettings.cursorSensitivity,
+                    0,
+                    1
+                );
+
+                if (
+                    state.smoothedX === null ||
+                    state.smoothedY === null
+                ) {
+                    state.smoothedX = targetX;
+                    state.smoothedY = targetY;
+                } else {
+                    state.smoothedX +=
+                        controlSettings.cursorResponse *
+                        (targetX - state.smoothedX);
+
+                    state.smoothedY +=
+                        controlSettings.cursorResponse *
+                        (targetY - state.smoothedY);
+                }
+
+                outgoingX = state.smoothedX;
+                outgoingY = state.smoothedY;
+            }
         }
 
-        outgoingX = smoothedX;
-        outgoingY = smoothedY;
-    } else {
-        smoothedX = null;
-        smoothedY = null;
+        // Conservar el escalado del scroll en escritorio.
+        if (
+            normalizedHand === "left" &&
+            backendGesture === "open_hand" &&
+            !isGameMode
+        ) {
+            outgoingY = clamp(
+                0.5 +
+                (referencePoint.y - 0.5) *
+                controlSettings.scrollSensitivity,
+                0,
+                1
+            );
+        }
     }
 
     const message = {
         type: "gesture",
-        mode: "desktop",
+        mode: controlModeSelect.value,
+        hand: normalizedHand,
         gesture: backendGesture,
         x: outgoingX,
         y: outgoingY,
-        confidence: 0.9
+        confidence: Math.max(
+            0,
+            Math.min(1, Number(confidence) || 0)
+        )
     };
 
     try {
         websocket.send(JSON.stringify(message));
-        lastGestureSentAt = now;
+        state.lastGestureSentAt = now;
     } catch (error) {
         console.error("No se pudo enviar el gesto:", error);
     }
@@ -574,8 +1018,8 @@ function distance(a, b) {
     );
 }
 
-function classifyGesture(landmarks, currentGesture = stableGesture) {
 
+function classifyGesture(landmarks, currentGesture = "Gesto no identificado") {
     const wrist = landmarks[0];
 
     const tips = [8, 12, 16, 20];
@@ -589,6 +1033,7 @@ function classifyGesture(landmarks, currentGesture = stableGesture) {
     const [index, middle, ring, pinky] = extended;
 
     const allCurled = !index && !middle && !ring && !pinky;
+    const allExtended = index && middle && ring && pinky;
 
     const pinchDistance = distance(
         landmarks[4],
@@ -606,71 +1051,86 @@ function classifyGesture(landmarks, currentGesture = stableGesture) {
 
     const pinchRatio = pinchDistance / palmSize;
 
-    // Histéresis: mantener la pinza aunque exista
-    // una pequeña variación durante el movimiento.
-    const pinchThreshold =
-        currentGesture === "Pinza" ? 0.43 : 0.30;
-
-    if (pinchRatio < pinchThreshold && !allCurled) {
-        return "Pinza";
-    }
-
+    // 1. PRIORIDAD: puño cerrado = salto.
     if (allCurled) {
         return "Puño";
     }
 
-    if (index && middle && ring && pinky) {
+    // 2. PRIORIDAD: los cuatro dedos extendidos = dash.
+    if (allExtended) {
         return "Mano abierta";
     }
 
-    if (index && !middle && !ring && !pinky) {
+    // 3. Pinza: índice extendido, los otros dedos recogidos
+    // y pulgar e índice suficientemente próximos.
+    const pinchThreshold =
+        currentGesture === "Pinza" ? 0.43 : 0.30;
+
+    const pinchPose =
+        index && !middle && !ring && !pinky;
+
+    if (pinchPose && pinchRatio < pinchThreshold) {
+        return "Pinza";
+    }
+
+    // 4. Índice extendido = movimiento del joystick derecho.
+    if (pinchPose) {
         return "Índice extendido";
     }
 
     return "Gesto no identificado";
 }
 
-function stabilizeGesture(candidate) {
 
-    if (candidate === stableGesture) {
-        pendingGesture = null;
-        pendingGestureFrames = 0;
 
-        return stableGesture;
+function stabilizeGesture(candidate, state) {
+    if (candidate === state.stableGesture) {
+        state.pendingGesture = null;
+        state.pendingGestureFrames = 0;
+        return state.stableGesture;
     }
 
-    if (candidate === pendingGesture) {
-        pendingGestureFrames++;
+    if (candidate === state.pendingGesture) {
+        state.pendingGestureFrames++;
     } else {
-        pendingGesture = candidate;
-        pendingGestureFrames = 1;
+        state.pendingGesture = candidate;
+        state.pendingGestureFrames = 1;
     }
 
     let requiredFrames = 3;
 
-    // La pinza necesita una transición más rápida.
+    // Las acciones principales responden con dos fotogramas.
     if (
         candidate === "Pinza" ||
-        stableGesture === "Pinza"
+        candidate === "Puño" ||
+        candidate === "Mano abierta"
     ) {
         requiredFrames = 2;
     }
 
-    // Un gesto no identificado debe persistir más
-    // para evitar liberar el clic por una detección aislada.
+    // Protección contra falsos saltos mientras se está agarrando.
+    if (
+        state.stableGesture === "Pinza" &&
+        candidate === "Puño"
+    ) {
+        requiredFrames = 4;
+    }
+
+    // Neutral requiere más estabilidad para evitar liberar
+    // una acción por un fallo aislado de reconocimiento.
     if (candidate === "Gesto no identificado") {
         requiredFrames = 5;
     }
 
-    if (pendingGestureFrames >= requiredFrames) {
-        stableGesture = candidate;
-
-        pendingGesture = null;
-        pendingGestureFrames = 0;
+    if (state.pendingGestureFrames >= requiredFrames) {
+        state.stableGesture = candidate;
+        state.pendingGesture = null;
+        state.pendingGestureFrames = 0;
     }
 
-    return stableGesture;
+    return state.stableGesture;
 }
+
 
 // ==========================================
 // DIBUJAR MANO Y CONEXIONES
@@ -709,7 +1169,6 @@ function processWorkerResult(message) {
     const landmarksList = message.landmarks || [];
     const handednessResults = message.handednesses || [];
 
-    // Las métricas cuentan inferencias terminadas, no fotogramas capturados.
     metricsFrameCount++;
     metricsInferenceTotal += Number(message.inferenceMs) || 0;
 
@@ -730,7 +1189,6 @@ function processWorkerResult(message) {
         metricsInferenceTotal = 0;
     }
 
-    // Mantener el canvas del mismo tamaño que el video de la cámara.
     if (
         canvas.width !== camera.videoWidth ||
         canvas.height !== camera.videoHeight
@@ -741,35 +1199,90 @@ function processWorkerResult(message) {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    if (landmarksList.length === 0) {
-        updateStatus("Buscando manos...", "#f59e0b");
-        return;
-    }
-
-    const detectedSides = [];
+    const detectedSides = new Set();
+    const handDescriptions = [];
 
     for (let i = 0; i < landmarksList.length; i++) {
         const landmarks = landmarksList[i];
         const category = handednessResults[i]?.[0];
-        const side = category?.categoryName ?? "Desconocida";
-        const confidence = category?.score ?? 0;
+        const side = String(category?.categoryName || "").toLowerCase();
+        const confidence = Number(category?.score ?? 0);
+
+        if (
+            !landmarks ||
+            !["left", "right"].includes(side) ||
+            confidence < 0.45 ||
+            detectedSides.has(side)
+        ) {
+            continue;
+        }
+
+        detectedSides.add(side);
+        const state = handStates[side];
+        state.visible = true;
+        state.missingFrames = 0;
+
+        const candidate = classifyGesture(landmarks, state.stableGesture);
+        const gesture = stabilizeGesture(candidate, state);
 
         drawHand(landmarks);
 
         const wrist = landmarks[0];
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 18px Arial";
+        ctx.fillStyle = side === "right" ? "#38bdf8" : "#fbbf24";
+        ctx.font = "bold 17px Arial";
         ctx.fillText(
-            `${side} (${(confidence * 100).toFixed(0)}%)`,
+            `${side === "right" ? "Derecha" : "Izquierda"}: ${gesture}`,
             wrist.x * canvas.width + 10,
             wrist.y * canvas.height - 15
         );
 
-        detectedSides.push(side);
+        handDescriptions.push(
+            `${side === "right" ? "Derecha" : "Izquierda"}: ${gesture}`
+        );
+
+        // Derecha: cursor. Izquierda: clic, clic derecho y scroll.
+        const isControlGesture = side === "right"
+            ? gesture === "Índice extendido"
+            : ["Pinza", "Puño", "Mano abierta", "Índice extendido", "Gesto no identificado"].includes(gesture);
+
+        if (isControlGesture) {
+            sendGesture(side, gesture, landmarks, confidence);
+        }
+    }
+
+    // Si la mano izquierda desaparece varios fotogramas seguidos,
+    // enviar neutral para liberar el clic sin esperar al watchdog del servidor.
+    for (const side of ["left", "right"]) {
+        const state = handStates[side];
+
+        if (detectedSides.has(side)) {
+            continue;
+        }
+
+        if (state.visible) {
+            state.missingFrames++;
+            if (state.missingFrames >= 4) {
+                if (side === "left") {
+                    sendGesture("left", "Gesto no identificado", null, 1);
+                }
+                state.visible = false;
+                state.stableGesture = "Gesto no identificado";
+                state.pendingGesture = null;
+                state.pendingGestureFrames = 0;
+                state.smoothedX = null;
+                state.smoothedY = null;
+                state.missingFrames = 0;
+            }
+        }
+    }
+
+    if (handDescriptions.length === 0) {
+        updateStatus("Buscando manos...", "#f59e0b");
+        return;
     }
 
     updateStatus(
-        `Manos detectadas: ${detectedSides.length} | ${detectedSides.join(" y ")}`,
+        `Manos detectadas: ${detectedSides.size} | ${handDescriptions.join(" | ")}`,
         "#22c55e"
     );
 }
@@ -923,6 +1436,11 @@ async function startCamera() {
 // DETENER CÁMARA Y RECONOCIMIENTO
 // ==========================================
 function stopCamera() {
+    if (handStates.left.visible && websocket && websocket.readyState === WebSocket.OPEN && isAuthenticated) {
+        handStates.left.lastGestureSentAt = 0;
+        sendGesture("left", "Gesto no identificado", null, 1);
+    }
+
     if (animationId !== null) {
         cancelAnimationFrame(animationId);
         animationId = null;
@@ -944,8 +1462,8 @@ function stopCamera() {
     metricsInferenceTotal = 0;
     performanceStatus.textContent = "Rendimiento: esperando cámara...";
 
-    smoothedX = null;
-    smoothedY = null;
+    handStates.left = createHandState();
+    handStates.right = createHandState();
     updateStatus("Cámara detenida", "#ef4444");
 }
 
@@ -957,9 +1475,14 @@ startButton.addEventListener("click", startCamera);
 stopButton.addEventListener("click", stopCamera);
 connectButton.addEventListener("click", connectWebSocket);
 disconnectButton.addEventListener("click", disconnectWebSocket);
+startSessionButton.addEventListener("click", startControlSession);
+stopSessionButton.addEventListener("click", () => stopControlSession(false));
 
 // Estado inicial de la interfaz.
 connectButton.disabled = false;
 disconnectButton.disabled = true;
+startSessionButton.disabled = true;
+stopSessionButton.disabled = true;
 stopButton.disabled = true;
+updateSessionInterface(false, "Conecta con Windows para iniciar una sesión.");
 updateStatus("Sistema desconectado", "#ef4444");

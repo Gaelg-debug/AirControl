@@ -23,6 +23,12 @@ class RecognizedGesture(str, Enum):
     PINCH = "pinch"
     OPEN_HAND = "open_hand"
     FIST = "fist"
+    NEUTRAL = "neutral"
+
+
+class HandSide(str, Enum):
+    LEFT = "left"
+    RIGHT = "right"
 
 
 # ==========================================
@@ -84,6 +90,7 @@ class GestureMessage(BaseModel):
 
     mode: ControlMode
     gesture: RecognizedGesture
+    hand: HandSide = HandSide.RIGHT
 
     # Coordenadas normalizadas entre 0 y 1
     x: float = Field(ge=0.0, le=1.0)

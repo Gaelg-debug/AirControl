@@ -63,6 +63,7 @@ async def test_websocket():
         gesture_message = {
             "type": "gesture",
             "mode": "desktop",
+            "hand": "right",
             "gesture": "index",
             "x": 0.65,
             "y": 0.35,
