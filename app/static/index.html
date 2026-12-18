@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#101827">
+
+    <title>AirControl</title>
+
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+
+    <main class="container">
+
+        <header class="header">
+            <h1>AirControl</h1>
+            <p>Controla tu computadora mediante gestos manuales</p>
+        </header>
+
+        <section class="status-panel">
+            <span class="status-indicator" id="statusIndicator"></span>
+            <span id="statusText">Sistema desconectado</span>
+        </section>
+
+        <section class="connection-section">
+
+        <h2>Conexión con AirControl</h2>
+
+        <label for="apiToken">Token de autenticación</label>
+
+        <input
+        type="password"
+        id="apiToken"
+        placeholder="Introduce tu token privado"
+        autocomplete="off"
+          >
+
+        <button id="connectWebSocket">
+        Conectar con Windows
+        </button>
+
+         <button id="disconnectWebSocket" disabled>
+        Desconectar
+        </button>
+
+        <p id="connectionStatus">
+        WebSocket desconectado
+        </p>
+
+        </section>
+
+        <section class="camera-section">
+
+            <h2>Reconocimiento de gestos</h2>
+
+            <div class="camera-container">
+
+                <video id="camera" autoplay playsinline muted></video>
+
+                <canvas id="output"></canvas>
+
+                <div id="cameraPlaceholder">
+                    <p>La cámara todavía no está activada</p>
+                </div>
+
+            </div>
+
+            <button id="startCamera">
+                Activar cámara
+            </button>
+
+            <button id="stopCamera" disabled>
+                Detener cámara
+            </button>
+
+        </section>
+
+        <section class="controls-section">
+
+            <h2>Modo de control</h2>
+
+            <select id="controlMode">
+                <option value="desktop">Control de escritorio</option>
+                <option value="game">Videojuegos 2D</option>
+            </select>
+
+            <div class="gesture-info">
+                <h3>Gestos disponibles</h3>
+
+                <ul>
+                    <li>☝️ Índice: movimiento del cursor.</li>
+                    <li>👌 Pinza: clic del mouse.</li>
+                    <li>✋ Mano abierta: desplazamiento.</li>
+                    <li>✊ Puño: pausa del control.</li>
+                </ul>
+            </div>
+
+        </section>
+
+        <footer>
+            <p>AirControl | Proyecto integrador</p>
+        </footer>
+
+    </main>
+
+    <script type="module" src="/static/app.js?v=9"></script>
+
+</body>
+</html>

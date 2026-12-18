@@ -1,0 +1,43 @@
+﻿# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Variables privadas
+.env
+.env.*
+!.env.example
+
+# Certificados y claves
+certs/
+*.pem
+*.key
+*.crt
+*.p12
+
+# Archivos temporales de Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Pruebas y cobertura
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Respaldos
+*respaldo*
+*Respaldo*
+*backup*
+*Backup*
+
+# Configuración personal del editor
+.vscode/
+.idea/
+
+# Registros
+*.log
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
